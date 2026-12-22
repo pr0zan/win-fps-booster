@@ -1,0 +1,526 @@
+
+# ============================================================
+# WIN FPS BOOSTER
+# Windows 10 / 11 Gaming Optimization Toolkit
+# Version: 1.0
+# Safe and reversible settings
+# ============================================================
+
+#requires -Version 5.1
+
+$ErrorActionPreference = "Stop"
+
+$AppFolder = Join-Path $env:LOCALAPPDATA "Win-FPS-Booster"
+$BackupFile = Join-Path $AppFolder "backup.json"
+
+# Registry settings changed by this tool
+$GameSettings = @(
+    @{
+        Path = "Software\Microsoft\GameBar"
+        Name = "AllowAutoGameMode"
+        Value = 1
+    },
+    @{
+        Path = "Software\Microsoft\GameBar"
+        Name = "AutoGameModeEnabled"
+        Value = 1
+    },
+    @{
+        Path = "System\GameConfigStore"
+        Name = "GameDVR_Enabled"
+        Value = 0
+    },
+    @{
+        Path = "Software\Microsoft\Windows\CurrentVersion\GameDVR"
+        Name = "AppCaptureEnabled"
+        Value = 0
+    }
+)
+
+$VisualSettings = @(
+    @{
+        Path = "Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects"
+        Name = "VisualFXSetting"
+        Value = 2
+    }
+)
+
+$AllSettings = @($GameSettings) + @($VisualSettings)
+
+# ============================================================
+# GENERAL FUNCTIONS
+# ============================================================
+
+function Show-Header {
+    Clear-Host
+    Write-Host ""
+    Write-Host "============================================" -ForegroundColor Cyan
+    Write-Host "             WIN FPS BOOSTER" -ForegroundColor Cyan
+    Write-Host "       WINDOWS GAMING OPTIMIZATION" -ForegroundColor Gray
+    Write-Host "============================================" -ForegroundColor Cyan
+    Write-Host ""
+}
+
+function Test-Administrator {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $principal = New-Object Security.Principal.WindowsPrincipal($identity)
+
+    return $principal.IsInRole(
+        [Security.Principal.WindowsBuiltInRole]::Administrator
+    )
+}
+
+function Get-ActivePowerScheme {
+    $result = & powercfg.exe /getactivescheme 2>&1 | Out-String
+
+    if ($result -match '([0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12})') {
+        return $Matches[1]
+    }
+
+    return $null
+}
+
+# ============================================================
+# BACKUP SYSTEM
+# ============================================================
+
+function Get-RegistryBackup {
+    param(
+        [string]$Path,
+        [string]$Name
+    )
+
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey(
+        $Path,
+        $false
+    )
+
+    try {
+        if ($null -ne $key -and $key.GetValueNames() -contains $Name) {
+
+            $value = $key.GetValue(
+                $Name,
+                $null,
+                [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames
+            )
+
+            $kind = $key.GetValueKind($Name).ToString()
+
+            return [PSCustomObject]@{
+                Path = $Path
+                Name = $Name
+                Existed = $true
+                Kind = $kind
+                Value = $value
+            }
+        }
+
+        return [PSCustomObject]@{
+            Path = $Path
+            Name = $Name
+            Existed = $false
+            Kind = "DWord"
+            Value = 0
+        }
+    }
+    finally {
+        if ($null -ne $key) {
+            $key.Close()
+        }
+    }
+}
+
+function Ensure-Backup {
+
+    if (Test-Path $BackupFile) {
+        Write-Host "[BACKUP] Existing original backup preserved." -ForegroundColor Yellow
+        return
+    }
+
+    if (!(Test-Path $AppFolder)) {
+        New-Item -ItemType Directory -Path $AppFolder -Force | Out-Null
+    }
+
+    Write-Host "[BACKUP] Saving original settings..." -ForegroundColor Cyan
+
+    $registryBackup = foreach ($setting in $AllSettings) {
+        Get-RegistryBackup -Path $setting.Path -Name $setting.Name
+    }
+
+    $backup = [PSCustomObject]@{
+        Created = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
+        ActivePowerScheme = Get-ActivePowerScheme
+        Registry = @($registryBackup)
+    }
+
+    $backup | ConvertTo-Json -Depth 8 |
+        Set-Content -Path $BackupFile -Encoding UTF8
+
+    Write-Host "[BACKUP] Original settings saved successfully." -ForegroundColor Green
+}
+
+# ============================================================
+# REGISTRY OPTIMIZATION
+# ============================================================
+
+function Set-RegistryDword {
+    param(
+        [string]$Path,
+        [string]$Name,
+        [int]$Value
+    )
+
+    $registryPath = "HKCU:\$Path"
+
+    if (!(Test-Path $registryPath)) {
+        New-Item -Path $registryPath -Force | Out-Null
+    }
+
+    New-ItemProperty `
+        -Path $registryPath `
+        -Name $Name `
+        -Value $Value `
+        -PropertyType DWord `
+        -Force | Out-Null
+}
+
+function Apply-GameSettings {
+
+    Ensure-Backup
+
+    Write-Host "`n[GAME] Applying gaming settings..." -ForegroundColor Cyan
+
+    foreach ($setting in $GameSettings) {
+
+        Set-RegistryDword `
+            -Path $setting.Path `
+            -Name $setting.Name `
+            -Value $setting.Value
+
+        Write-Host "[OK] $($setting.Name)" -ForegroundColor Green
+    }
+
+    Write-Host "`nGame settings applied." -ForegroundColor Green
+    Write-Host "Restart Windows for settings to take effect."
+}
+
+# ============================================================
+# POWER PLAN OPTIMIZATION
+# ============================================================
+
+function Set-HighPerformance {
+
+    Ensure-Backup
+
+    Write-Host "`n[POWER] Activating High Performance plan..." -ForegroundColor Cyan
+
+    & powercfg.exe /setactive SCHEME_MIN
+
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "[ERROR] Could not activate High Performance plan." -ForegroundColor Red
+        return
+    }
+
+    Write-Host "[OK] High Performance power plan activated." -ForegroundColor Green
+
+    & powercfg.exe /getactivescheme
+}
+
+function Show-PowerPlans {
+    Write-Host "`nAvailable power plans:" -ForegroundColor Cyan
+    & powercfg.exe /list
+}
+
+# ============================================================
+# WINDOWS VISUAL EFFECTS
+# ============================================================
+
+function Apply-VisualOptimization {
+
+    Ensure-Backup
+
+    Write-Host "`n[WINDOWS] Optimizing visual effects..." -ForegroundColor Cyan
+
+    foreach ($setting in $VisualSettings) {
+
+        Set-RegistryDword `
+            -Path $setting.Path `
+            -Name $setting.Name `
+            -Value $setting.Value
+    }
+
+    Write-Host "[OK] Visual effects set to best performance." -ForegroundColor Green
+    Write-Host "This changes Windows interface animations and appearance."
+}
+
+# ============================================================
+# TEMPORARY FILE CLEANUP
+# ============================================================
+
+function Clean-TemporaryFiles {
+
+    Write-Host "`n[TEMP] Temporary file cleanup" -ForegroundColor Cyan
+
+    Write-Host "This removes files from your user TEMP folder."
+    Write-Host "It does not directly increase in-game FPS."
+
+    $confirmation = Read-Host "Continue? (E/H)"
+
+    if ($confirmation -notmatch '^(E|EVET)$') {
+        Write-Host "Operation cancelled." -ForegroundColor Yellow
+        return
+    }
+
+    $tempPath = $env:TEMP
+
+    if ([string]::IsNullOrWhiteSpace($tempPath) -or !(Test-Path $tempPath)) {
+        Write-Host "[ERROR] TEMP folder not found." -ForegroundColor Red
+        return
+    }
+
+    $items = Get-ChildItem -LiteralPath $tempPath -Force -ErrorAction SilentlyContinue
+
+    $count = 0
+
+    foreach ($item in $items) {
+        try {
+            Remove-Item -LiteralPath $item.FullName -Recurse -Force -ErrorAction Stop
+            $count++
+        }
+        catch {
+            # Skip files currently in use or inaccessible.
+        }
+    }
+
+    Write-Host "[OK] Removed $count temporary items." -ForegroundColor Green
+}
+
+# ============================================================
+# STARTUP APPS INFORMATION
+# ============================================================
+
+function Show-StartupApps {
+
+    Write-Host "`n[STARTUP] Registered startup applications" -ForegroundColor Cyan
+
+    $locations = @(
+        "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run",
+        "HKLM:\Software\Microsoft\Windows\CurrentVersion\Run",
+        "HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run"
+    )
+
+    foreach ($location in $locations) {
+
+        Write-Host "`n$location" -ForegroundColor Yellow
+
+        if (Test-Path $location) {
+
+            $properties = (Get-ItemProperty -Path $location).PSObject.Properties |
+                Where-Object {
+                    $_.Name -notmatch '^PS(Path|ParentPath|ChildName|Drive|Provider)$'
+                }
+
+            if ($properties) {
+                foreach ($property in $properties) {
+                    Write-Host "$($property.Name) : $($property.Value)"
+                }
+            }
+            else {
+                Write-Host "No startup entries."
+            }
+        }
+    }
+
+    Write-Host "`nManage these applications through Windows Task Manager."
+}
+
+# ============================================================
+# RESTORE SYSTEM SETTINGS
+# ============================================================
+
+function Restore-Settings {
+
+    Write-Host "`n[RESTORE] Restoring original settings..." -ForegroundColor Cyan
+
+    if (!(Test-Path $BackupFile)) {
+        Write-Host "[ERROR] No backup found." -ForegroundColor Red
+        return
+    }
+
+    $confirmation = Read-Host "Restore original settings? (E/H)"
+
+    if ($confirmation -notmatch '^(E|EVET)$') {
+        Write-Host "Restore cancelled." -ForegroundColor Yellow
+        return
+    }
+
+    $backup = Get-Content -Path $BackupFile -Raw -Encoding UTF8 |
+        ConvertFrom-Json
+
+    $success = $true
+
+    foreach ($entry in $backup.Registry) {
+
+        try {
+
+            $registryPath = "HKCU:\$($entry.Path)"
+
+            if ($entry.Existed) {
+
+                if (!(Test-Path $registryPath)) {
+                    New-Item -Path $registryPath -Force | Out-Null
+                }
+
+                New-ItemProperty `
+                    -Path $registryPath `
+                    -Name $entry.Name `
+                    -Value $entry.Value `
+                    -PropertyType $entry.Kind `
+                    -Force | Out-Null
+            }
+            else {
+
+                if (Test-Path $registryPath) {
+                    Remove-ItemProperty `
+                        -Path $registryPath `
+                        -Name $entry.Name `
+                        -ErrorAction SilentlyContinue
+                }
+            }
+
+            Write-Host "[RESTORED] $($entry.Name)" -ForegroundColor Green
+        }
+        catch {
+            $success = $false
+            Write-Host "[ERROR] $($entry.Name): $_" -ForegroundColor Red
+        }
+    }
+
+    if ($backup.ActivePowerScheme) {
+
+        & powercfg.exe /setactive $backup.ActivePowerScheme
+
+        if ($LASTEXITCODE -ne 0) {
+            $success = $false
+            Write-Host "[ERROR] Could not restore original power plan." -ForegroundColor Red
+        }
+        else {
+            Write-Host "[RESTORED] Original power plan." -ForegroundColor Green
+        }
+    }
+
+    if ($success) {
+
+        Remove-Item -Path $BackupFile -Force
+
+        Write-Host "`nAll backed-up settings restored." -ForegroundColor Green
+    }
+    else {
+        Write-Host "`nSome settings could not be restored. Backup was preserved." -ForegroundColor Yellow
+    }
+}
+
+# ============================================================
+# RECOMMENDED OPTIMIZATION
+# ============================================================
+
+function Apply-RecommendedOptimization {
+
+    Write-Host "`nApplying recommended optimizations..." -ForegroundColor Cyan
+
+    Apply-GameSettings
+
+    $answer = Read-Host "`nSwitch to High Performance power plan? (E/H)"
+
+    if ($answer -match '^(E|EVET)$') {
+        Set-HighPerformance
+    }
+
+    Write-Host "`nRecommended optimization completed." -ForegroundColor Green
+}
+
+# ============================================================
+# MAIN MENU
+# ============================================================
+
+function Show-Menu {
+
+    do {
+
+        Show-Header
+
+        Write-Host " [1] Recommended gaming optimization" -ForegroundColor Green
+        Write-Host " [2] Game Mode and background capture settings"
+        Write-Host " [3] High Performance power plan"
+        Write-Host " [4] Windows visual effects optimization"
+        Write-Host " [5] Clean temporary files"
+        Write-Host " [6] Show startup applications"
+        Write-Host " [7] List available power plans"
+        Write-Host " [8] Restore original settings" -ForegroundColor Yellow
+        Write-Host " [0] Exit"
+        Write-Host ""
+
+        $choice = Read-Host "Select an option"
+
+        switch ($choice) {
+
+            "1" {
+                Apply-RecommendedOptimization
+            }
+
+            "2" {
+                Apply-GameSettings
+            }
+
+            "3" {
+                Set-HighPerformance
+            }
+
+            "4" {
+                Apply-VisualOptimization
+            }
+
+            "5" {
+                Clean-TemporaryFiles
+            }
+
+            "6" {
+                Show-StartupApps
+            }
+
+            "7" {
+                Show-PowerPlans
+            }
+
+            "8" {
+                Restore-Settings
+            }
+
+            "0" {
+                Write-Host "`nExiting Win FPS Booster..." -ForegroundColor Cyan
+            }
+
+            default {
+                Write-Host "Invalid option." -ForegroundColor Red
+            }
+        }
+
+        if ($choice -ne "0") {
+            Write-Host ""
+            Read-Host "Press Enter to return to menu"
+        }
+
+    } while ($choice -ne "0")
+}
+
+# ============================================================
+# START
+# ============================================================
+
+if (!(Test-Administrator)) {
+    Write-Host "WARNING: Run as Administrator for power plan operations." -ForegroundColor Yellow
+    Write-Host "Some operations may require elevated privileges."
+    Start-Sleep -Seconds 2
+}
+
+Show-Menu
